@@ -2,8 +2,10 @@
 Trích xuất bản đồ nền địa hình AutoCAD (.dxf) + ảnh vệ tinh Google Maps
 cho khu vực cục bộ theo khung A3 nằm ngang (420x297 mm, viewport 398x277 mm)
 Hệ tọa độ: VN-2000 TP. Đà Nẵng (Kinh tuyến trục 107°45', múi 3°, k0 = 0.9999).
+Tối ưu bộ nhớ (RAM < 512 MB) cho máy chủ Render Free.
 """
 
+import gc
 import math
 import os
 import sys
@@ -14,7 +16,7 @@ import requests
 from PIL import Image
 from pyproj import CRS, Transformer
 from shapely import wkb
-from shapely.geometry import LineString, MultiLineString, Polygon, MultiPolygon
+from shapely.geometry import LineString, Polygon, MultiPolygon
 from shapely.ops import unary_union
 import ezdxf
 
@@ -40,19 +42,14 @@ IMG_OFFSET_X = 0.0
 IMG_OFFSET_Y = 0.0
 USE_DANANG_GIS = True
 USE_OVERTURE = True
-USE_OSM = False
-EXTRACT_FROM_SATELLITE = False
 DANANG_ARCGIS_SERVICES = [
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/DiaChinh/MapServer", "BN_GIAI_THUA"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/MatBangPolygon_HienTrang/MapServer", "BN_HIEN_TRANG_DN"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/QuyHoachDoThi/MapServer", "BN_QUY_HOACH_DN"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/RanhGioiQHCT/MapServer", "BN_RANH_QHCT_DN"),
 ]
-OSM_OFFSET_X = 0.0
-OSM_OFFSET_Y = 0.0
 BLDG_OFFSET_X = 0.0
 BLDG_OFFSET_Y = 0.0
-CLIP_TO_VIEWPORT = False
 ROAD_HALF_WIDTHS = {
     "motorway": 7.5,
     "trunk": 6.5,
@@ -66,8 +63,7 @@ ROAD_HALF_WIDTHS = {
     "track": 1.8,
 }
 DEFAULT_ROAD_HALF_WIDTH = 3.0
-COORD_TAG = f"{CENTER_LAT:.6f}_{CENTER_LON:.6f}"
-OUT_DIR = f"output_{COORD_TAG}"
+MAX_TILES = 80  # Tự hạ mức zoom nếu vùng khoanh quá rộng để tránh tràn 512MB RAM
 
 CRS_WGS84 = CRS.from_epsg(4326)
 CRS_VN2000_DANANG = CRS.from_proj4(
@@ -90,9 +86,22 @@ def deg2num(lat_deg: float, lon_deg: float, zoom: int):
     return xtile, ytile
 
 
-def fetch_satellite_tiles(min_lat, min_lon, max_lat, max_lon, zoom, out_jpg, source="google"):
-    x_min_f, y_max_f = deg2num(min_lat, min_lon, zoom)
-    x_max_f, y_min_f = deg2num(max_lat, max_lon, zoom)
+def fetch_satellite_tiles(min_lat, min_lon, max_lat, max_lon, zoom, out_jpg, source="google", log_fn=print):
+    # Tự giảm zoom nếu tổng số mảnh vượt quá MAX_TILES để không bị tràn RAM trên Render Free
+    eff_zoom = zoom
+    while eff_zoom > 14:
+        x_min_f, y_max_f = deg2num(min_lat, min_lon, eff_zoom)
+        x_max_f, y_min_f = deg2num(max_lat, max_lon, eff_zoom)
+        nx = int(math.floor(x_max_f)) - int(math.floor(x_min_f)) + 1
+        ny = int(math.floor(y_max_f)) - int(math.floor(y_min_f)) + 1
+        if nx * ny <= MAX_TILES:
+            break
+        eff_zoom -= 1
+    if eff_zoom != zoom:
+        log_fn(f"Vùng chọn rộng, tự điều chỉnh độ nét ảnh về Zoom {eff_zoom} để tối ưu bộ nhớ.")
+
+    x_min_f, y_max_f = deg2num(min_lat, min_lon, eff_zoom)
+    x_max_f, y_min_f = deg2num(max_lat, max_lon, eff_zoom)
 
     x0, x1 = int(math.floor(x_min_f)), int(math.floor(x_max_f))
     y0, y1 = int(math.floor(y_min_f)), int(math.floor(y_max_f))
@@ -100,22 +109,22 @@ def fetch_satellite_tiles(min_lat, min_lon, max_lat, max_lon, zoom, out_jpg, sou
     tile_size = 256
     canvas = Image.new("RGB", ((x1 - x0 + 1) * tile_size, (y1 - y0 + 1) * tile_size))
     headers = {"User-Agent": "Mozilla/5.0"}
-
     coords = [(tx, ty) for tx in range(x0, x1 + 1) for ty in range(y0, y1 + 1)]
 
     def download_one(item):
         tx, ty = item
         if source == "esri":
-            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
+            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{eff_zoom}/{ty}/{tx}"
         else:
-            url = f"https://mt1.google.com/vt/lyrs=s&x={tx}&y={ty}&z={zoom}"
-        resp = requests.get(url, headers=headers, timeout=20)
+            url = f"https://mt1.google.com/vt/lyrs=s&x={tx}&y={ty}&z={eff_zoom}"
+        resp = requests.get(url, headers=headers, timeout=12)
         resp.raise_for_status()
-        return tx, ty, Image.open(BytesIO(resp.content)).convert("RGB")
+        return tx, ty, resp.content
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for tx, ty, tile in pool.map(download_one, coords):
-            canvas.paste(tile, ((tx - x0) * tile_size, (ty - y0) * tile_size))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for tx, ty, content in pool.map(download_one, coords):
+            with Image.open(BytesIO(content)) as tile:
+                canvas.paste(tile.convert("RGB"), ((tx - x0) * tile_size, (ty - y0) * tile_size))
 
     px_left = int(round((x_min_f - x0) * tile_size))
     px_right = int(round((x_max_f - x0) * tile_size))
@@ -123,8 +132,13 @@ def fetch_satellite_tiles(min_lat, min_lon, max_lat, max_lon, zoom, out_jpg, sou
     px_bottom = int(round((y_max_f - y0) * tile_size))
 
     cropped = canvas.crop((px_left, px_top, px_right, px_bottom))
-    cropped.save(out_jpg, quality=95)
-    return cropped.size
+    size = cropped.size
+    cropped.save(out_jpg, quality=90)
+    cropped.close()
+    canvas.close()
+    del cropped, canvas
+    gc.collect()
+    return size
 
 
 def setup_layers(doc):
@@ -147,7 +161,7 @@ def setup_layers(doc):
             doc.layers.add(name, color=color)
 
 
-def _arcgis_get_json(url, params, timeout=15):
+def _arcgis_get_json(url, params, timeout=6):
     headers = {"User-Agent": "BanDoNenAutoCAD/1.0"}
     try:
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
@@ -161,13 +175,13 @@ def _arcgis_get_json(url, params, timeout=15):
         return resp.json()
 
 
-def fetch_danang_gis_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
+def fetch_danang_gis_to_dxf(msp, min_lon, min_lat, max_lon, max_lat, log_fn=print):
     envelope = f"{min_lon},{min_lat},{max_lon},{max_lat}"
     summary = {}
     for service_url, layer_name in DANANG_ARCGIS_SERVICES:
         count = 0
         try:
-            meta = _arcgis_get_json(service_url, {"f": "json"}, timeout=12)
+            meta = _arcgis_get_json(service_url, {"f": "json"}, timeout=5)
             if "error" in meta:
                 summary[layer_name] = 0
                 continue
@@ -184,9 +198,9 @@ def fetch_danang_gis_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
                     "outSR": "4326",
                     "returnGeometry": "true",
                     "outFields": "",
-                    "resultRecordCount": 2000,
+                    "resultRecordCount": 1500,
                 }
-                data = _arcgis_get_json(f"{service_url}/{lid}/query", q_params, timeout=20)
+                data = _arcgis_get_json(f"{service_url}/{lid}/query", q_params, timeout=8)
                 if "error" in data:
                     continue
                 for feat in data.get("features", []):
@@ -201,10 +215,14 @@ def fetch_danang_gis_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
                         if len(pts) >= 2:
                             msp.add_lwpolyline(pts, close=False, dxfattribs={"layer": layer_name})
                             count += 1
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            log_fn(f"Cổng ArcGIS REST không phản hồi kịp ({exc}), bỏ qua nhanh để tiếp tục Overture.")
+            break
         except Exception as exc:
-            print(f"Cảnh báo GIS ({layer_name}): {exc}")
+            log_fn(f"Cảnh báo ArcGIS ({layer_name}): {exc}")
         summary[layer_name] = count
-    print("Thống kê dữ liệu ArcGIS REST:", summary)
+    log_fn(f"Thống kê ArcGIS REST: {summary}")
+    gc.collect()
 
 
 def geom_to_vn2000_rings(geom):
@@ -251,36 +269,41 @@ def export_polygon_boundaries(msp, geom, layer):
     return count
 
 
-def fetch_overture_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
+def fetch_overture_to_dxf(msp, min_lon, min_lat, max_lon, max_lat, log_fn=print):
+    """Đọc Overture theo từng batch để tiết kiệm tối đa RAM (< 512 MB trên Render Free)."""
     bbox = (min_lon, min_lat, max_lon, max_lat)
     counts = {"BN_NHA_CUA": 0, "BN_TIM_DUONG": 0, "BN_MEP_DUONG": 0, "BN_THUY_HE": 0}
 
     for otype, layer in [("building", "BN_NHA_CUA"), ("water", "BN_THUY_HE")]:
         try:
             reader = overturemaps.record_batch_reader(otype, bbox=bbox)
-            table = reader.read_all()
-            if "geometry" not in table.column_names:
-                continue
             ox = BLDG_OFFSET_X if layer == "BN_NHA_CUA" else 0.0
             oy = BLDG_OFFSET_Y if layer == "BN_NHA_CUA" else 0.0
-            for geom_wkb in table["geometry"].to_pylist():
-                if not geom_wkb:
+            for batch in reader:
+                if "geometry" not in batch.schema.names:
                     continue
-                geom = wkb.loads(geom_wkb)
-                for pts, closed in geom_to_vn2000_rings(geom):
-                    shifted = [(x + ox, y + oy) for x, y in pts]
-                    msp.add_lwpolyline(shifted, close=closed, dxfattribs={"layer": layer})
-                    counts[layer] += 1
+                for geom_wkb in batch.column("geometry").to_pylist():
+                    if not geom_wkb:
+                        continue
+                    geom = wkb.loads(geom_wkb)
+                    for pts, closed in geom_to_vn2000_rings(geom):
+                        shifted = [(x + ox, y + oy) for x, y in pts] if (ox or oy) else pts
+                        msp.add_lwpolyline(shifted, close=closed, dxfattribs={"layer": layer})
+                        counts[layer] += 1
+                del batch
         except Exception as exc:
-            print(f"Cảnh báo Overture ({otype}): {exc}")
+            log_fn(f"Cảnh báo Overture ({otype}): {exc}")
+        gc.collect()
 
     road_buffers = []
     try:
         reader = overturemaps.record_batch_reader("segment", bbox=bbox)
-        table = reader.read_all()
-        if "geometry" in table.column_names:
-            geoms = table["geometry"].to_pylist()
-            classes = table["class"].to_pylist() if "class" in table.column_names else [None] * len(geoms)
+        for batch in reader:
+            names = batch.schema.names
+            if "geometry" not in names:
+                continue
+            geoms = batch.column("geometry").to_pylist()
+            classes = batch.column("class").to_pylist() if "class" in names else [None] * len(geoms)
             for geom_wkb, rclass in zip(geoms, classes):
                 if not geom_wkb:
                     continue
@@ -294,14 +317,17 @@ def fetch_overture_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
                     msp.add_lwpolyline(pts, close=False, dxfattribs={"layer": "BN_TIM_DUONG"})
                     counts["BN_TIM_DUONG"] += 1
                     road_buffers.append(LineString(pts).buffer(half_w, cap_style="flat", join_style="round"))
+            del batch
     except Exception as exc:
-        print(f"Cảnh báo Overture (segment): {exc}")
+        log_fn(f"Cảnh báo Overture (segment): {exc}")
 
     if road_buffers:
         merged_roads = unary_union(road_buffers)
         counts["BN_MEP_DUONG"] = export_polygon_boundaries(msp, merged_roads, "BN_MEP_DUONG")
+        del road_buffers, merged_roads
+    gc.collect()
 
-    print("Thống kê đối tượng Overture Maps:", counts)
+    log_fn(f"Thống kê Overture Maps: {counts}")
 
 
 def setup_a3_layout(doc, cx, cy, scale=SCALE):
@@ -376,7 +402,7 @@ def export_ban_do_nen(
     lon_max, lat_max = to_wgs84.transform(mx_max, my_max)
 
     log_fn(f"Tâm VN-2000 (X=Đông, Y=Bắc): {cx:.3f}, {cy:.3f}")
-    log_fn(f"Phạm vi Model ({model_w_m:.0f} x {model_h_m:.0f} m): X=[{mx_min:.1f}, {mx_max:.1f}], Y=[{my_min:.1f}, {my_max:.1f}]")
+    log_fn(f"Phạm vi Model ({model_w_m:.0f} x {model_h_m:.0f} m)")
 
     doc = ezdxf.new("R2010", setup=True)
     doc.units = ezdxf.units.M
@@ -387,7 +413,7 @@ def export_ban_do_nen(
         img_name = f"nen_ve_tinh_{coord_tag}.jpg"
         img_path = os.path.join(out_dir, img_name)
         log_fn(f"Đang tải ảnh vệ tinh ({sat_source}, zoom {zoom_level})...")
-        img_w, img_h = fetch_satellite_tiles(lat_min, lon_min, lat_max, lon_max, zoom_level, img_path, sat_source)
+        img_w, img_h = fetch_satellite_tiles(lat_min, lon_min, lat_max, lon_max, zoom_level, img_path, sat_source, log_fn=log_fn)
         log_fn(f"Đã tải ảnh vệ tinh: {img_name} ({img_w}x{img_h} px)")
         img_def = doc.add_image_def(filename=img_name, size_in_pixel=(img_w, img_h))
         msp.add_image(
@@ -406,15 +432,17 @@ def export_ban_do_nen(
     setup_a3_layout(doc, cx, cy, scale=scale)
 
     if use_danang_gis:
-        log_fn("Đang truy vấn dữ liệu ArcGIS REST (Địa chính, Hiện trạng, Quy hoạch)...")
-        fetch_danang_gis_to_dxf(msp, lon_min, lat_min, lon_max, lat_max)
+        log_fn("Đang truy vấn ArcGIS REST...")
+        fetch_danang_gis_to_dxf(msp, lon_min, lat_min, lon_max, lat_max, log_fn=log_fn)
 
     if use_overture:
-        log_fn("Đang kéo dữ liệu Overture Maps (nhà, 2 mép đường, thủy hệ)...")
-        fetch_overture_to_dxf(msp, lon_min, lat_min, lon_max, lat_max)
+        log_fn("Đang kéo dữ liệu Overture Maps...")
+        fetch_overture_to_dxf(msp, lon_min, lat_min, lon_max, lat_max, log_fn=log_fn)
 
     dxf_path = os.path.join(out_dir, f"ban_do_nen_{coord_tag}_1_{scale}.dxf")
     doc.saveas(dxf_path)
+    del doc
+    gc.collect()
     log_fn(f"Hoàn tất! Đã xuất DXF: {dxf_path}")
     return os.path.abspath(dxf_path), os.path.abspath(out_dir)
 
