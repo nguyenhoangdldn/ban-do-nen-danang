@@ -33,14 +33,12 @@
     .btn-primary { background: #0284c7; color: #fff; }
     .btn-primary:hover { background: #0369a1; }
     .btn-primary:disabled { background: #475569; cursor: not-allowed; }
-    .btn-secondary { background: #334155; color: #e2e8f0; }
-    .btn-secondary:hover { background: #475569; }
-    .btn-secondary.active { background: #f59e0b; color: #0f172a; }
+    .btn-draw { background: #334155; color: #e2e8f0; width: 100%; padding: 9px 12px; }
+    .btn-draw:hover { background: #475569; }
+    .btn-draw.active { background: #f59e0b; color: #0f172a; }
     .btn-export { background: #16a34a; color: #fff; padding: 11px; font-size: 14px; width: 100%; }
     .btn-export:hover { background: #15803d; }
     .btn-export:disabled { background: #475569; cursor: not-allowed; }
-    .preset-grid { display: flex; flex-wrap: wrap; gap: 5px; }
-    .preset-grid button { padding: 4px 8px; font-size: 11px; }
     .chk { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
     .chk input { width: auto; }
     .info-box {
@@ -52,8 +50,9 @@
       font-family: Consolas, monospace; font-size: 11px; color: #86efac;
       min-height: 75px; max-height: 140px; overflow-y: auto; white-space: pre-wrap;
     }
-    #map { flex: 1; height: 100%; cursor: crosshair; }
-    .hint { font-size: 11px; color: #94a3b8; }
+    #map { flex: 1; height: 100%; }
+    #map.drawing { cursor: crosshair !important; }
+    .hint { font-size: 11px; color: #94a3b8; line-height: 1.4; }
   </style>
 </head>
 <body>
@@ -64,37 +63,14 @@
     </div>
 
     <div class="card">
-      <div class="card-title">1. Chế độ chọn phạm vi trên bản đồ</div>
+      <div class="card-title">1. CHỌN PHẠM VI TRÊN BẢN ĐỒ</div>
       <div class="row">
-        <button id="btnModeCenter" class="btn btn-secondary active" onclick="setMode('center')">Chọn tâm + Lưới A3</button>
-        <button id="btnModeDraw" class="btn btn-secondary" onclick="setMode('draw')">Khoanh vùng tự do</button>
-      </div>
-      <div class="row">
-        <input id="coordInput" type="text" value="16.005529, 108.136684" placeholder="Dán tọa độ Google Maps..." />
+        <input id="coordInput" type="text" value="16.005529, 108.136684" placeholder="Dán tọa độ Google Maps để tìm nhanh..." />
         <button class="btn btn-primary" style="flex:0 0 auto" onclick="goToCoord()">Đi tới</button>
       </div>
-      <div id="centerControls">
-        <div class="row" style="margin-bottom:6px">
-          <div>
-            <label>Số khung ngang (Cột)</label>
-            <input id="gridCols" type="number" min="1" max="8" value="3" onchange="updateOverlay()" />
-          </div>
-          <div>
-            <label>Số khung dọc (Hàng)</label>
-            <input id="gridRows" type="number" min="1" max="8" value="3" onchange="updateOverlay()" />
-          </div>
-        </div>
-        <div class="preset-grid">
-          <button class="btn btn-secondary" onclick="setGrid(1,1)">1×1</button>
-          <button class="btn btn-secondary" onclick="setGrid(2,2)">2×2 (4)</button>
-          <button class="btn btn-secondary" onclick="setGrid(3,2)">3×2 (6)</button>
-          <button class="btn btn-secondary" onclick="setGrid(3,3)">3×3 (9)</button>
-          <button class="btn btn-secondary" onclick="setGrid(4,3)">4×3 (12)</button>
-        </div>
-        <div class="hint" style="margin-top:5px">Click bất kỳ điểm nào trên bản đồ để dời tâm.</div>
-      </div>
-      <div id="drawControls" style="display:none">
-        <div class="hint">Giữ chuột trái và kéo trực tiếp trên bản đồ để khoanh hình chữ nhật vùng cần xuất (hoặc bấm lại nút "Khoanh vùng tự do" để vẽ lại).</div>
+      <button id="btnDraw" class="btn btn-draw" onclick="toggleDrawMode()">⬚ Khoanh vùng bản đồ nền</button>
+      <div id="drawHint" class="hint">
+        Di chuyển bản đồ tới khu vực dự án, sau đó bấm <b>Khoanh vùng bản đồ nền</b> và giữ chuột trái kéo hình chữ nhật chọn phạm vi xuất.
       </div>
     </div>
 
@@ -119,7 +95,7 @@
           </select>
         </div>
       </div>
-      <label class="chk"><input type="checkbox" id="chkDanang" checked /> Sở Xây dựng Đà Nẵng (ArcGIS REST)</label>
+      <label class="chk"><input type="checkbox" id="chkDanang" checked /> ArcGIS REST</label>
       <label class="chk"><input type="checkbox" id="chkOverture" checked /> Overture Maps (Nhà, 2 mép đường, Thủy hệ)</label>
       <div class="row">
         <label class="chk" style="flex:1.4"><input type="checkbox" id="chkSat" checked /> Kèm ảnh vệ tinh:</label>
@@ -132,7 +108,7 @@
     </div>
 
     <button id="btnExport" class="btn btn-export" onclick="exportDXF()">⬇ XUẤT & TẢI BỘ FILE DXF (.ZIP)</button>
-    <div id="log">Sẵn sàng. Click trên bản đồ hoặc dán tọa độ để bắt đầu.</div>
+    <div id="log">Sẵn sàng. Bấm "Khoanh vùng bản đồ nền" để chọn phạm vi cần xuất.</div>
   </div>
 
   <div id="map"></div>
@@ -140,21 +116,22 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const VIEW_W_MM = 398.0, VIEW_H_MM = 277.0;
-    let mode = "center";
-    let centerLat = 16.005529, centerLon = 108.136684;
-    let drawnBounds = null;
+    let drawActive = false;
     let isDragging = false, dragStart = null;
+    let drawnBounds = null;
+
+    const initLat = 16.005529, initLon = 108.136684;
 
     const googleHybrid = L.tileLayer("https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}", { maxZoom: 20, attribution: "Google Hybrid" });
     const googleSat = L.tileLayer("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", { maxZoom: 20, attribution: "Google Satellite" });
     const esriSat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Esri" });
 
-    const map = L.map("map", { center: [centerLat, centerLon], zoom: 16, layers: [googleHybrid] });
+    const map = L.map("map", { center: [initLat, initLon], zoom: 16, layers: [googleHybrid] });
     L.control.layers({ "Google Vệ tinh + Tên đường": googleHybrid, "Google Vệ tinh thuần": googleSat, "Esri World Imagery": esriSat }).addTo(map);
 
-    const centerMarker = L.circleMarker([centerLat, centerLon], { radius: 6, color: "#facc15", fillColor: "#ef4444", fillOpacity: 1 }).addTo(map);
-    let modelRect = L.rectangle([[0,0],[0,0]], { color: "#38bdf8", weight: 2, fillOpacity: 0.08 }).addTo(map);
-    let a3Rect = L.rectangle([[0,0],[0,0]], { color: "#facc15", weight: 2, dashArray: "6,4", fillOpacity: 0.05 }).addTo(map);
+    const centerMarker = L.circleMarker([initLat, initLon], { radius: 6, color: "#facc15", fillColor: "#ef4444", fillOpacity: 1 }).addTo(map);
+    const modelRect = L.rectangle([[0, 0], [0, 0]], { color: "#38bdf8", weight: 2, fillOpacity: 0.08 }).addTo(map);
+    const a3Rect = L.rectangle([[0, 0], [0, 0]], { color: "#facc15", weight: 2, dashArray: "6,4", fillOpacity: 0.05 }).addTo(map);
 
     function metersToDeg(lat, dxMeters, dyMeters) {
       const dLat = dyMeters / 111320.0;
@@ -162,26 +139,30 @@
       return [dLat, dLon];
     }
 
-    function setMode(newMode) {
-      mode = newMode;
-      document.getElementById("btnModeCenter").classList.toggle("active", mode === "center");
-      document.getElementById("btnModeDraw").classList.toggle("active", mode === "draw");
-      document.getElementById("centerControls").style.display = mode === "center" ? "block" : "none";
-      document.getElementById("drawControls").style.display = mode === "draw" ? "block" : "none";
-      if (mode === "draw") {
+    function setDefaultBoundsAround(lat, lon) {
+      const [dLat, dLon] = metersToDeg(lat, 597, 415.5);
+      drawnBounds = [[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]];
+      updateOverlay();
+    }
+
+    function setDrawMode(active) {
+      drawActive = active;
+      const btn = document.getElementById("btnDraw");
+      const mapEl = document.getElementById("map");
+      btn.classList.toggle("active", drawActive);
+      mapEl.classList.toggle("drawing", drawActive);
+      if (drawActive) {
         map.dragging.disable();
-        logMsg("Chế độ khoanh vùng: Giữ chuột trái kéo trên bản đồ để chọn khung cần xuất.");
+        btn.textContent = "⬚ Đang khoanh vùng... (Giữ chuột trái kéo trên bản đồ)";
+        logMsg("Giữ chuột trái và kéo hình chữ nhật trên bản đồ để khoanh phạm vi bản đồ nền.");
       } else {
         map.dragging.enable();
-        drawnBounds = null;
-        updateOverlay();
+        btn.textContent = "⬚ Khoanh vùng bản đồ nền";
       }
     }
 
-    function setGrid(c, r) {
-      document.getElementById("gridCols").value = c;
-      document.getElementById("gridRows").value = r;
-      updateOverlay();
+    function toggleDrawMode() {
+      setDrawMode(!drawActive);
     }
 
     function goToCoord() {
@@ -191,74 +172,61 @@
         alert("Tọa độ không hợp lệ! Nhập dạng: 16.005529, 108.136684");
         return;
       }
-      centerLat = parseFloat(parts[0]);
-      centerLon = parseFloat(parts[1]);
-      map.setView([centerLat, centerLon], Math.max(map.getZoom(), 16));
-      if (mode === "center") updateOverlay();
+      const lat = parseFloat(parts[0]);
+      const lon = parseFloat(parts[1]);
+      map.setView([lat, lon], Math.max(map.getZoom(), 16));
+      setDefaultBoundsAround(lat, lon);
+      logMsg(`Đã chuyển tới ${lat.toFixed(6)}, ${lon.toFixed(6)}. Bấm "Khoanh vùng bản đồ nền" nếu muốn vẽ lại khung.`);
     }
 
     function updateOverlay() {
+      if (!drawnBounds) return;
       const scale = parseInt(document.getElementById("scaleSelect").value, 10);
       const vw = VIEW_W_MM * scale / 1000.0;
       const vh = VIEW_H_MM * scale / 1000.0;
 
-      if (mode === "center") {
-        const cols = Math.max(1, parseInt(document.getElementById("gridCols").value, 10) || 1);
-        const rows = Math.max(1, parseInt(document.getElementById("gridRows").value, 10) || 1);
-        const mw = vw * cols, mh = vh * rows;
+      const [[lat1, lon1], [lat2, lon2]] = drawnBounds;
+      const cLat = (lat1 + lat2) / 2.0;
+      const cLon = (lon1 + lon2) / 2.0;
+      const mw = Math.abs(lon2 - lon1) * 111320.0 * Math.cos(cLat * Math.PI / 180.0);
+      const mh = Math.abs(lat2 - lat1) * 111320.0;
+      const [adLat, adLon] = metersToDeg(cLat, vw / 2.0, vh / 2.0);
 
-        const [mdLat, mdLon] = metersToDeg(centerLat, mw / 2, mh / 2);
-        const [adLat, adLon] = metersToDeg(centerLat, vw / 2, vh / 2);
-
-        centerMarker.setLatLng([centerLat, centerLon]);
-        modelRect.setBounds([[centerLat - mdLat, centerLon - mdLon], [centerLat + mdLat, centerLon + mdLon]]);
-        a3Rect.setBounds([[centerLat - adLat, centerLon - adLon], [centerLat + adLat, centerLon + adLon]]);
-        document.getElementById("coordInput").value = `${centerLat.toFixed(6)}, ${centerLon.toFixed(6)}`;
-        document.getElementById("infoBox").innerHTML =
-          `<b>Khung xanh (Model):</b> ${mw.toFixed(0)} × ${mh.toFixed(0)} m (${cols * rows} khung A3)<br/>` +
-          `<b>Khung vàng (Viewport Layout A3 1:${scale}):</b> ${vw.toFixed(0)} × ${vh.toFixed(0)} m`;
-      } else if (drawnBounds) {
-        const [[lat1, lon1], [lat2, lon2]] = drawnBounds;
-        const cLat = (lat1 + lat2) / 2, cLon = (lon1 + lon2) / 2;
-        const mw = Math.abs(lon2 - lon1) * 111320 * Math.cos(cLat * Math.PI / 180);
-        const mh = Math.abs(lat2 - lat1) * 111320;
-        const [adLat, adLon] = metersToDeg(cLat, vw / 2, vh / 2);
-        centerMarker.setLatLng([cLat, cLon]);
-        modelRect.setBounds(drawnBounds);
-        a3Rect.setBounds([[cLat - adLat, cLon - adLon], [cLat + adLat, cLon + adLon]]);
-        document.getElementById("infoBox").innerHTML =
-          `<b>Vùng tự khoanh (Model):</b> ${mw.toFixed(0)} × ${mh.toFixed(0)} m<br/>` +
-          `<b>Viewport Layout A3 (1:${scale}):</b> ${vw.toFixed(0)} × ${vh.toFixed(0)} m`;
-      }
+      centerMarker.setLatLng([cLat, cLon]);
+      modelRect.setBounds(drawnBounds);
+      a3Rect.setBounds([[cLat - adLat, cLon - adLon], [cLat + adLat, cLon + adLon]]);
+      document.getElementById("coordInput").value = `${cLat.toFixed(6)}, ${cLon.toFixed(6)}`;
+      document.getElementById("infoBox").innerHTML =
+        `<b>Khung xanh (Vùng xuất Model):</b> ${mw.toFixed(0)} × ${mh.toFixed(0)} m<br/>` +
+        `<b>Khung vàng (Viewport Layout A3 1:${scale}):</b> ${vw.toFixed(0)} × ${vh.toFixed(0)} m`;
     }
 
-    map.on("click", (e) => {
-      if (mode === "center") {
-        centerLat = e.latlng.lat;
-        centerLon = e.latlng.lng;
-        updateOverlay();
-      }
-    });
-
     map.on("mousedown", (e) => {
-      if (mode !== "draw") return;
+      if (!drawActive) return;
       isDragging = true;
       dragStart = e.latlng;
       drawnBounds = [[dragStart.lat, dragStart.lng], [dragStart.lat, dragStart.lng]];
     });
 
     map.on("mousemove", (e) => {
-      if (!isDragging || mode !== "draw") return;
+      if (!isDragging || !drawActive) return;
       drawnBounds = [[dragStart.lat, dragStart.lng], [e.latlng.lat, e.latlng.lng]];
       updateOverlay();
     });
 
     map.on("mouseup", (e) => {
-      if (!isDragging || mode !== "draw") return;
+      if (!isDragging || !drawActive) return;
       isDragging = false;
+      const dLat = Math.abs(e.latlng.lat - dragStart.lat);
+      const dLon = Math.abs(e.latlng.lng - dragStart.lng);
+      if (dLat < 0.0001 || dLon < 0.0001) {
+        logMsg("Vùng khoanh quá nhỏ, hãy giữ chuột và kéo rộng hơn.");
+        return;
+      }
       drawnBounds = [[dragStart.lat, dragStart.lng], [e.latlng.lat, e.latlng.lng]];
       updateOverlay();
-      logMsg("Đã khoanh xong vùng! Bấm nút Xuất & Tải DXF để xuất bản vẽ.");
+      setDrawMode(false);
+      logMsg("Đã khoanh xong phạm vi bản đồ nền! Bấm nút Xuất & Tải DXF.");
     });
 
     function logMsg(text) {
@@ -268,18 +236,21 @@
     }
 
     async function exportDXF() {
+      if (!drawnBounds) {
+        alert("Vui lòng bấm 'Khoanh vùng bản đồ nền' và kéo chọn phạm vi trên bản đồ trước!");
+        return;
+      }
       const btn = document.getElementById("btnExport");
       btn.disabled = true;
       document.getElementById("log").textContent = "Đang xử lý trên máy chủ, vui lòng chờ 10–30 giây...";
 
+      const [[lat1, lon1], [lat2, lon2]] = drawnBounds;
       const payload = {
-        mode,
-        center_lat: centerLat,
-        center_lon: centerLon,
+        mode: "draw",
+        center_lat: (lat1 + lat2) / 2.0,
+        center_lon: (lon1 + lon2) / 2.0,
         scale: parseInt(document.getElementById("scaleSelect").value, 10),
-        grid_cols: parseInt(document.getElementById("gridCols").value, 10) || 3,
-        grid_rows: parseInt(document.getElementById("gridRows").value, 10) || 3,
-        bbox: drawnBounds ? [drawnBounds[0][0], drawnBounds[0][1], drawnBounds[1][0], drawnBounds[1][1]] : null,
+        bbox: [lat1, lon1, lat2, lon2],
         zoom_level: parseInt(document.getElementById("zoomSelect").value, 10),
         sat_source: document.getElementById("satSource").value,
         use_satellite: document.getElementById("chkSat").checked,
@@ -320,7 +291,7 @@
       }
     }
 
-    updateOverlay();
+    setDefaultBoundsAround(initLat, initLon);
   </script>
 </body>
 </html>
