@@ -45,6 +45,9 @@
       background: #172554; border: 1px solid #1d4ed8; border-radius: 6px;
       padding: 8px 10px; font-size: 12px; color: #bfdbfe; line-height: 1.5;
     }
+    .info-box.limit {
+      background: #451a03; border-color: #f59e0b; color: #fde68a;
+    }
     #log {
       background: #020617; border: 1px solid #334155; border-radius: 6px; padding: 8px;
       font-family: Consolas, monospace; font-size: 11px; color: #86efac;
@@ -53,6 +56,12 @@
     #map { flex: 1; height: 100%; }
     #map.drawing { cursor: crosshair !important; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.4; }
+    .corner-handle {
+      width: 12px !important; height: 12px !important;
+      background: #ffffff; border: 2px solid #0284c7; border-radius: 2px;
+      box-shadow: 0 0 4px rgba(0, 0, 0, 0.6); cursor: grab;
+    }
+    .corner-handle:hover { background: #38bdf8; }
   </style>
 </head>
 <body>
@@ -70,7 +79,7 @@
       </div>
       <button id="btnDraw" class="btn btn-draw" onclick="toggleDrawMode()">⬚ Khoanh vùng bản đồ nền</button>
       <div id="drawHint" class="hint">
-        Di chuyển bản đồ tới khu vực dự án, sau đó bấm <b>Khoanh vùng bản đồ nền</b> và giữ chuột trái kéo hình chữ nhật chọn phạm vi xuất.
+        Bấm <b>Khoanh vùng bản đồ nền</b> rồi giữ chuột trái kéo chọn khu vực (tối đa <b>4.0 km²</b>). Sau khi khoanh xong, bạn có thể <b>kéo 4 ô vuông ở góc</b> để chỉnh sửa lại vùng quét.
       </div>
     </div>
 
@@ -108,17 +117,18 @@
     </div>
 
     <button id="btnExport" class="btn btn-export" onclick="exportDXF()">⬇ XUẤT & TẢI BỘ FILE DXF (.ZIP)</button>
-    <div id="log">Sẵn sàng. Bấm "Khoanh vùng bản đồ nền" để chọn phạm vi cần xuất.</div>
+    <div id="log">Sẵn sàng. Bấm "Khoanh vùng bản đồ nền" hoặc kéo 4 góc khung xanh để chọn phạm vi.</div>
   </div>
 
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const VIEW_W_MM = 398.0, VIEW_H_MM = 277.0;
+    const MAX_AREA_M2 = 4000000.0; // Giới hạn tối đa 4.0 km² (~2000 x 2000 m) để không tràn RAM
     let drawActive = false;
     let isDragging = false, dragStart = null;
-    let drawnBounds = null;
+    let drawnBounds = null; // [[south, west], [north, east]]
+    let hitAreaLimit = false;
 
     const initLat = 16.005529, initLon = 108.136684;
 
@@ -129,9 +139,15 @@
     const map = L.map("map", { center: [initLat, initLon], zoom: 16, layers: [googleHybrid] });
     L.control.layers({ "Google Vệ tinh + Tên đường": googleHybrid, "Google Vệ tinh thuần": googleSat, "Esri World Imagery": esriSat }).addTo(map);
 
-    const centerMarker = L.circleMarker([initLat, initLon], { radius: 6, color: "#facc15", fillColor: "#ef4444", fillOpacity: 1 }).addTo(map);
     const modelRect = L.rectangle([[0, 0], [0, 0]], { color: "#38bdf8", weight: 2, fillOpacity: 0.08 }).addTo(map);
-    const a3Rect = L.rectangle([[0, 0], [0, 0]], { color: "#facc15", weight: 2, dashArray: "6,4", fillOpacity: 0.05 }).addTo(map);
+
+    const handleIcon = L.divIcon({ className: "corner-handle", iconSize: [12, 12], iconAnchor: [6, 6] });
+    const cornerHandles = {
+      sw: L.marker([0, 0], { icon: handleIcon, draggable: true }).addTo(map),
+      se: L.marker([0, 0], { icon: handleIcon, draggable: true }).addTo(map),
+      nw: L.marker([0, 0], { icon: handleIcon, draggable: true }).addTo(map),
+      ne: L.marker([0, 0], { icon: handleIcon, draggable: true }).addTo(map),
+    };
 
     function metersToDeg(lat, dxMeters, dyMeters) {
       const dLat = dyMeters / 111320.0;
@@ -139,9 +155,66 @@
       return [dLat, dLon];
     }
 
+    function normalizeBounds(lat1, lon1, lat2, lon2) {
+      return [[Math.min(lat1, lat2), Math.min(lon1, lon2)], [Math.max(lat1, lat2), Math.max(lon1, lon2)]];
+    }
+
+    function clampCornerToMaxArea(anchorLat, anchorLon, curLat, curLon) {
+      const dLat = curLat - anchorLat;
+      const dLon = curLon - anchorLon;
+      const midLat = (anchorLat + curLat) / 2.0;
+      const w = Math.abs(dLon) * 111320.0 * Math.cos(midLat * Math.PI / 180.0);
+      const h = Math.abs(dLat) * 111320.0;
+      const area = w * h;
+      if (area > MAX_AREA_M2 && area > 0) {
+        const factor = Math.sqrt(MAX_AREA_M2 / area);
+        return { lat: anchorLat + dLat * factor, lon: anchorLon + dLon * factor, limited: true };
+      }
+      return { lat: curLat, lon: curLon, limited: false };
+    }
+
+    function syncCornerHandles() {
+      if (!drawnBounds) return;
+      const [[s, w], [n, e]] = drawnBounds;
+      cornerHandles.sw.setLatLng([s, w]);
+      cornerHandles.se.setLatLng([s, e]);
+      cornerHandles.nw.setLatLng([n, w]);
+      cornerHandles.ne.setLatLng([n, e]);
+    }
+
+    function bindCornerDrag(key, getAnchor) {
+      const marker = cornerHandles[key];
+      let anchor = null;
+      marker.on("dragstart", () => {
+        anchor = getAnchor();
+      });
+      marker.on("drag", (e) => {
+        if (!anchor) return;
+        const pos = e.target.getLatLng();
+        const clamped = clampCornerToMaxArea(anchor.lat, anchor.lng, pos.lat, pos.lng);
+        hitAreaLimit = clamped.limited;
+        if (clamped.limited) {
+          e.target.setLatLng([clamped.lat, clamped.lon]);
+        }
+        drawnBounds = normalizeBounds(anchor.lat, anchor.lng, clamped.lat, clamped.lon);
+        updateOverlay(true);
+      });
+      marker.on("dragend", () => {
+        anchor = null;
+        syncCornerHandles();
+        updateOverlay(false);
+      });
+    }
+
+    bindCornerDrag("sw", () => L.latLng(drawnBounds[1][0], drawnBounds[1][1])); // opposite: NE
+    bindCornerDrag("se", () => L.latLng(drawnBounds[1][0], drawnBounds[0][1])); // opposite: NW
+    bindCornerDrag("nw", () => L.latLng(drawnBounds[0][0], drawnBounds[1][1])); // opposite: SE
+    bindCornerDrag("ne", () => L.latLng(drawnBounds[0][0], drawnBounds[0][1])); // opposite: SW
+
     function setDefaultBoundsAround(lat, lon) {
       const [dLat, dLon] = metersToDeg(lat, 597, 415.5);
-      drawnBounds = [[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]];
+      drawnBounds = normalizeBounds(lat - dLat, lon - dLon, lat + dLat, lon + dLon);
+      hitAreaLimit = false;
       updateOverlay();
     }
 
@@ -154,7 +227,7 @@
       if (drawActive) {
         map.dragging.disable();
         btn.textContent = "⬚ Đang khoanh vùng... (Giữ chuột trái kéo trên bản đồ)";
-        logMsg("Giữ chuột trái và kéo hình chữ nhật trên bản đồ để khoanh phạm vi bản đồ nền.");
+        logMsg("Giữ chuột trái kéo hình chữ nhật trên bản đồ (tối đa 4.0 km²).");
       } else {
         map.dragging.enable();
         btn.textContent = "⬚ Khoanh vùng bản đồ nền";
@@ -176,57 +249,64 @@
       const lon = parseFloat(parts[1]);
       map.setView([lat, lon], Math.max(map.getZoom(), 16));
       setDefaultBoundsAround(lat, lon);
-      logMsg(`Đã chuyển tới ${lat.toFixed(6)}, ${lon.toFixed(6)}. Bấm "Khoanh vùng bản đồ nền" nếu muốn vẽ lại khung.`);
+      logMsg(`Đã chuyển tới ${lat.toFixed(6)}, ${lon.toFixed(6)}. Kéo 4 góc hoặc bấm "Khoanh vùng bản đồ nền" để chỉnh.`);
     }
 
-    function updateOverlay() {
+    function updateOverlay(skipSyncHandles = false) {
       if (!drawnBounds) return;
       const scale = parseInt(document.getElementById("scaleSelect").value, 10);
-      const vw = VIEW_W_MM * scale / 1000.0;
-      const vh = VIEW_H_MM * scale / 1000.0;
+      const [[s, w], [n, e]] = drawnBounds;
+      const cLat = (s + n) / 2.0;
+      const cLon = (w + e) / 2.0;
+      const mw = Math.abs(e - w) * 111320.0 * Math.cos(cLat * Math.PI / 180.0);
+      const mh = Math.abs(n - s) * 111320.0;
+      const areaKm2 = (mw * mh) / 1000000.0;
 
-      const [[lat1, lon1], [lat2, lon2]] = drawnBounds;
-      const cLat = (lat1 + lat2) / 2.0;
-      const cLon = (lon1 + lon2) / 2.0;
-      const mw = Math.abs(lon2 - lon1) * 111320.0 * Math.cos(cLat * Math.PI / 180.0);
-      const mh = Math.abs(lat2 - lat1) * 111320.0;
-      const [adLat, adLon] = metersToDeg(cLat, vw / 2.0, vh / 2.0);
-
-      centerMarker.setLatLng([cLat, cLon]);
       modelRect.setBounds(drawnBounds);
-      a3Rect.setBounds([[cLat - adLat, cLon - adLon], [cLat + adLat, cLon + adLon]]);
+      modelRect.setStyle({ color: hitAreaLimit ? "#f59e0b" : "#38bdf8" });
+      if (!skipSyncHandles) syncCornerHandles();
+
       document.getElementById("coordInput").value = `${cLat.toFixed(6)}, ${cLon.toFixed(6)}`;
-      document.getElementById("infoBox").innerHTML =
-        `<b>Khung xanh (Vùng xuất Model):</b> ${mw.toFixed(0)} × ${mh.toFixed(0)} m<br/>` +
-        `<b>Khung vàng (Viewport Layout A3 1:${scale}):</b> ${vw.toFixed(0)} × ${vh.toFixed(0)} m`;
+      const infoEl = document.getElementById("infoBox");
+      infoEl.classList.toggle("limit", hitAreaLimit);
+      const limitNote = hitAreaLimit ? `<br/><b>⚠ Đã đạt giới hạn tối đa ${(MAX_AREA_M2 / 1e6).toFixed(1)} km²!</b>` : "";
+      infoEl.innerHTML =
+        `<b>Vùng xuất Model:</b> ${mw.toFixed(0)} × ${mh.toFixed(0)} m<br/>` +
+        `<b>Diện tích:</b> ${areaKm2.toFixed(2)} / ${(MAX_AREA_M2 / 1e6).toFixed(1)} km²  •  <b>Layout A3:</b> 1:${scale}` +
+        limitNote;
     }
 
     map.on("mousedown", (e) => {
       if (!drawActive) return;
       isDragging = true;
+      hitAreaLimit = false;
       dragStart = e.latlng;
-      drawnBounds = [[dragStart.lat, dragStart.lng], [dragStart.lat, dragStart.lng]];
+      drawnBounds = normalizeBounds(dragStart.lat, dragStart.lng, dragStart.lat, dragStart.lng);
     });
 
     map.on("mousemove", (e) => {
       if (!isDragging || !drawActive) return;
-      drawnBounds = [[dragStart.lat, dragStart.lng], [e.latlng.lat, e.latlng.lng]];
+      const clamped = clampCornerToMaxArea(dragStart.lat, dragStart.lng, e.latlng.lat, e.latlng.lng);
+      hitAreaLimit = clamped.limited;
+      drawnBounds = normalizeBounds(dragStart.lat, dragStart.lng, clamped.lat, clamped.lon);
       updateOverlay();
     });
 
     map.on("mouseup", (e) => {
       if (!isDragging || !drawActive) return;
       isDragging = false;
-      const dLat = Math.abs(e.latlng.lat - dragStart.lat);
-      const dLon = Math.abs(e.latlng.lng - dragStart.lng);
+      const clamped = clampCornerToMaxArea(dragStart.lat, dragStart.lng, e.latlng.lat, e.latlng.lng);
+      hitAreaLimit = clamped.limited;
+      const dLat = Math.abs(clamped.lat - dragStart.lat);
+      const dLon = Math.abs(clamped.lon - dragStart.lng);
       if (dLat < 0.0001 || dLon < 0.0001) {
         logMsg("Vùng khoanh quá nhỏ, hãy giữ chuột và kéo rộng hơn.");
         return;
       }
-      drawnBounds = [[dragStart.lat, dragStart.lng], [e.latlng.lat, e.latlng.lng]];
+      drawnBounds = normalizeBounds(dragStart.lat, dragStart.lng, clamped.lat, clamped.lon);
       updateOverlay();
       setDrawMode(false);
-      logMsg("Đã khoanh xong phạm vi bản đồ nền! Bấm nút Xuất & Tải DXF.");
+      logMsg("Đã khoanh xong! Có thể kéo 4 góc màu trắng để chỉnh lại vùng hoặc bấm Xuất DXF.");
     });
 
     function logMsg(text) {
@@ -244,13 +324,13 @@
       btn.disabled = true;
       document.getElementById("log").textContent = "Đang xử lý trên máy chủ, vui lòng chờ 10–30 giây...";
 
-      const [[lat1, lon1], [lat2, lon2]] = drawnBounds;
+      const [[s, w], [n, e]] = drawnBounds;
       const payload = {
         mode: "draw",
-        center_lat: (lat1 + lat2) / 2.0,
-        center_lon: (lon1 + lon2) / 2.0,
+        center_lat: (s + n) / 2.0,
+        center_lon: (w + e) / 2.0,
         scale: parseInt(document.getElementById("scaleSelect").value, 10),
-        bbox: [lat1, lon1, lat2, lon2],
+        bbox: [s, w, n, e],
         zoom_level: parseInt(document.getElementById("zoomSelect").value, 10),
         sat_source: document.getElementById("satSource").value,
         use_satellite: document.getElementById("chkSat").checked,
