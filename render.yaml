@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: ban-do-nen-danang
+    runtime: docker
+    plan: free
+    envVars:
+      - key: HEADLESS
+        value: "1"
+      - key: PYTHONUNBUFFERED
+        value: "1"
