@@ -43,6 +43,7 @@ USE_OVERTURE = True
 USE_OSM = False
 EXTRACT_FROM_SATELLITE = False
 DANANG_ARCGIS_SERVICES = [
+    ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/DiaChinh/MapServer", "BN_GIAI_THUA"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/MatBangPolygon_HienTrang/MapServer", "BN_HIEN_TRANG_DN"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/QuyHoachDoThi/MapServer", "BN_QUY_HOACH_DN"),
     ("https://thongtinquyhoachxaydung.danang.gov.vn/arcgis/rest/services/SoXayDung/RanhGioiQHCT/MapServer", "BN_RANH_QHCT_DN"),
@@ -130,6 +131,7 @@ def setup_layers(doc):
     layers = [
         ("BN_KHUNG_A3", 7),
         ("BN_VIEWPORT_A3", 3),
+        ("BN_GIAI_THUA", 96),
         ("BN_HIEN_TRANG_DN", 8),
         ("BN_QUY_HOACH_DN", 252),
         ("BN_RANH_QHCT_DN", 6),
@@ -200,9 +202,9 @@ def fetch_danang_gis_to_dxf(msp, min_lon, min_lat, max_lon, max_lat):
                             msp.add_lwpolyline(pts, close=False, dxfattribs={"layer": layer_name})
                             count += 1
         except Exception as exc:
-            print(f"Cảnh báo GIS Đà Nẵng ({layer_name}): {exc}")
+            print(f"Cảnh báo GIS ({layer_name}): {exc}")
         summary[layer_name] = count
-    print("Thống kê dữ liệu Sở Xây dựng Đà Nẵng:", summary)
+    print("Thống kê dữ liệu ArcGIS REST:", summary)
 
 
 def geom_to_vn2000_rings(geom):
@@ -404,7 +406,7 @@ def export_ban_do_nen(
     setup_a3_layout(doc, cx, cy, scale=scale)
 
     if use_danang_gis:
-        log_fn("Đang truy vấn dữ liệu Sở Xây dựng TP. Đà Nẵng...")
+        log_fn("Đang truy vấn dữ liệu ArcGIS REST (Địa chính, Hiện trạng, Quy hoạch)...")
         fetch_danang_gis_to_dxf(msp, lon_min, lat_min, lon_max, lat_max)
 
     if use_overture:
